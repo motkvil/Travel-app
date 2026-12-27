@@ -7,15 +7,18 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 import { astro, eclDir, DEG, EPS } from './astro.js';
-import { BLOG, TRIPS, BUDGET_LABELS, BUDGET_COLORS } from './trips.js';
+import { BUDGET_LABELS, BUDGET_COLORS } from './trips.js';
+import * as ST from './store.js';
+import * as AD from './admin.js';
 import * as SH from './shaders.js';
 
 const $ = (id) => document.getElementById(id);
 const showErr = (m) => { const e = $('err'); e.style.display = 'flex'; e.textContent = m; };
 
-try { boot(); } catch (err) { console.error(err); showErr('No se pudo iniciar WebGL: ' + (err && err.message || err)); }
+ST.loadData().then((d) => boot(d)).catch((err) => { console.error(err); showErr('No se pudo iniciar: ' + (err && err.message || err)); });
 
-function boot() {
+function boot(DATA) {
+  const TRIPS = DATA.trips, BLOG = DATA.blog;
   /* ---------- renderer, escena, cámara ---------- */
   const canvas = $('gl');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -173,12 +176,12 @@ function boot() {
   const bordersMesh = new THREE.Mesh(new THREE.SphereGeometry(1.0015, 128, 64), bordersMat);
   bordersMesh.renderOrder = 1;
   spin.add(bordersMesh);
-  fetch('./borders.json').then((r) => r.json()).then((data) => {
+  ST.loadBorders().then((data) => {
     const g = bCanvas.getContext('2d'), W = bCanvas.width, Hh = bCanvas.height;
     const vis = new Set(TRIPS.filter((t) => t.status === 'visited').map((t) => t.iso));
     const wsh = new Set(TRIPS.filter((t) => t.status === 'wish').map((t) => t.iso));
     const paths = [];
-    for (const [iso, polys] of data) {
+    for (const [iso, , , polys] of data) {
       if (iso === 'ATA') continue;
       const p = new Path2D();
       for (const poly of polys) for (const ring of poly) {
@@ -225,6 +228,7 @@ function boot() {
     days: visited.reduce((a, t) => a + t.days, 0),
     spend: visited.reduce((a, t) => a + total(t), 0)
   };
+  const E = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const nf = (n) => Math.round(n).toLocaleString('es-ES');
   const fmtDate = (iso) => { const s = new Date(iso + 'T12:00:00Z').toLocaleDateString('es-ES', { month: 'long', year: 'numeric', timeZone: 'UTC' }); return s.charAt(0).toUpperCase() + s.slice(1); };
   const starStr = (r) => { const f = Math.floor(r), h = r - f >= 0.5; return '★'.repeat(f) + (h ? '½' : '') + '☆'.repeat(5 - f - (h ? 1 : 0)); };
@@ -347,7 +351,7 @@ function boot() {
   /* ---------- interfaz ---------- */
   $('ttl').textContent = BLOG.title; $('sub').textContent = BLOG.subtitle;
   document.title = BLOG.title;
-  if (!BLOG.demo) $('demo').remove(); else $('demoX').onclick = () => $('demo').remove();
+  if (!BLOG.demo) $('demo').remove(); else { $('demo').firstElementChild.textContent = DATA.source === 'offline' ? 'Sin conexión con la base de datos · viajes de ejemplo' : 'Viajes de ejemplo · la autora los sustituye al añadir los suyos'; $('demoX').onclick = () => $('demo').remove(); }
   const statsEl = $('stats');
   statsEl.innerHTML = [
     [S.countries, 'países', ''], [S.places, 'destinos', ''], [nf(S.km), 'km en ruta', 'x'], [S.days, 'días fuera', 'x'], [nf(S.spend) + ' €', 'gastados', 'x']
@@ -366,11 +370,19 @@ function boot() {
 
   const cardHTML = (t) => {
     const i = idxOf[t.id];
-    const sub = t.status === 'wish' ? `${t.country} · idea para ${t.whenIdea}` : `${t.country} · ${fmtDate(t.start)}`;
-    return `<div class="card" data-i="${i}"><div class="thumb" style="${bg(t)}">${t.photos && t.photos[0] ? '' : t.emoji}</div>
-      <div><h3>${t.cc} ${t.name}</h3><small>${sub}</small>${t.status === 'wish' ? '' : `<span class="stars">${starStr(t.rating)}</span>`}</div>
+    const sub = t.status === 'wish' ? `${E(t.country)} · idea para ${E(t.whenIdea)}` : `${E(t.country)} · ${fmtDate(t.start)}`;
+    return `<div class="card" data-i="${i}"><div class="thumb" style="${bg(t)}">${t.photos && t.photos[0] ? '' : E(t.emoji)}</div>
+      <div><h3>${E(t.cc)} ${E(t.name)}</h3><small>${sub}</small>${t.status === 'wish' ? '' : `<span class="stars">${starStr(t.rating)}</span>`}</div>
       ${t.status === 'wish' ? '<span class="wishmark">Por visitar</span>' : ''}</div>`;
   };
+
+  let adminUser = null;
+  const reloadTo = (id) => { try { if (id) sessionStorage.setItem('openTrip', id); } catch (e) { /* nada */ } location.reload(); };
+  const lightbox = (src) => {
+    const d = document.createElement('div'); d.className = 'lb2'; d.innerHTML = `<img src="${src}" alt="">`;
+    d.onclick = () => d.remove(); document.body.appendChild(d);
+  };
+  const edCtx = () => ({ body, BUDGET_LABELS, onSaved: (id) => reloadTo(id), onCancel: () => { render(); } });
 
   function renderTrips() {
     const years = [...new Set(visited.map((t) => t.start.slice(0, 4)))].sort().reverse();
@@ -383,36 +395,51 @@ function boot() {
     body.innerHTML = `<div class="chips">${chips.map(([k, l]) => `<button class="chip ${filter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
       <div class="chips">${years.map((y) => `<button class="chip ${yearFilter === y ? 'on' : ''}" data-y="${y}">${y}</button>`).join('')}</div>
       <button class="btn main" id="tour" style="width:100%;margin-bottom:12px">${touring ? '■ Parar el recorrido' : '▶ Recorrer la ruta en orden'}</button>
-      ${list.map(cardHTML).join('') || '<p class="note">Nada con ese filtro.</p>'}`;
+      ${adminUser ? '<button class="btn main" id="newTrip" style="width:100%;margin-bottom:12px">＋ Añadir viaje</button>' : ''}
+      ${list.map(cardHTML).join('') || '<p class="note">Nada con ese filtro.</p>'}
+      ${adminUser ? '' : '<p class="note" style="text-align:center;margin-top:14px"><a href="#" id="goAdmin" style="color:var(--dim)">🔒 Acceso de la autora</a></p>'}`;
   }
 
   function renderDetail(i) {
     const t = ALL[i];
     const v = t.status === 'visited';
     const vi = visited.indexOf(t);
-    let h = `<div class="hero" style="${bg(t)}">${t.photos && t.photos[0] ? '' : t.emoji}<button class="back" id="back">← Todos</button></div>
-      <h2 class="dtitle">${t.cc} ${t.name}</h2>
-      <div class="dsub">${t.country} · ${v ? fmtDate(t.start) : 'Por visitar, idea para ' + t.whenIdea}</div>`;
+    let h = `<div class="hero" style="${bg(t)}">${t.photos && t.photos[0] ? '' : E(t.emoji)}<button class="back" id="back">← Todos</button></div>
+      <h2 class="dtitle">${E(t.cc)} ${E(t.name)}</h2>
+      <div class="dsub">${E(t.country)} · ${v ? fmtDate(t.start) : 'Por visitar, idea para ' + E(t.whenIdea)}</div>`;
     if (v) {
       const tot = total(t);
       h += `<div><span class="stars" style="font-size:15px">${starStr(t.rating)}</span> <span style="color:var(--dim);font-size:12px">${t.rating.toLocaleString('es-ES', { minimumFractionDigits: 1 })}/5</span></div>
-        <div style="margin:8px 0">${t.tags.map((x) => `<span class="tag">#${x}</span>`).join('')}</div>
-        <p style="margin:6px 0 0">${t.summary}</p>
+        <div style="margin:8px 0">${t.tags.map((x) => `<span class="tag">#${E(x)}</span>`).join('')}</div>
+        <p style="margin:6px 0 0">${E(t.summary)}</p>
         <div class="facts"><div class="fact"><b>${t.days}</b><span>días</span></div><div class="fact"><b>${nf(tot)} €</b><span>total</span></div><div class="fact"><b>${nf(tot / t.days)} €</b><span>al día</span></div>
-        <div class="fact"><b>${t.season}</b><span>época</span></div><div class="fact"><b>${t.withWho}</b><span>compañía</span></div><div class="fact"><b>${nf(vi > 0 ? hav(visited[vi - 1], t) : 0)}</b><span>km desde el anterior</span></div></div>
-        <h4>Lo mejor</h4><ul class="l">${t.highlights.map((x) => `<li data-i="✦">${x}</li>`).join('')}</ul>
-        <h4>Qué comí</h4><ul class="l">${t.food.map((x) => `<li data-i="🍴">${x}</li>`).join('')}</ul>
-        <h4>Consejos</h4><ul class="l">${t.tips.map((x) => `<li data-i="💡">${x}</li>`).join('')}</ul>
+        <div class="fact"><b>${E(t.season)}</b><span>época</span></div><div class="fact"><b>${E(t.withWho)}</b><span>compañía</span></div><div class="fact"><b>${nf(vi > 0 ? hav(visited[vi - 1], t) : 0)}</b><span>km desde el anterior</span></div></div>
+        <h4>Lo mejor</h4><ul class="l">${t.highlights.map((x) => `<li data-i="✦">${E(x)}</li>`).join('')}</ul>
+        <h4>Qué comí</h4><ul class="l">${t.food.map((x) => `<li data-i="🍴">${E(x)}</li>`).join('')}</ul>
+        <h4>Consejos</h4><ul class="l">${t.tips.map((x) => `<li data-i="💡">${E(x)}</li>`).join('')}</ul>
         <h4>Presupuesto</h4><div class="stack">${Object.keys(BUDGET_LABELS).map((k) => `<i style="width:${t.budget[k] / tot * 100}%;background:${BUDGET_COLORS[k]}"></i>`).join('')}</div>
         <div class="leg">${Object.keys(BUDGET_LABELS).map((k) => `<span><u style="background:${BUDGET_COLORS[k]}"></u>${BUDGET_LABELS[k]} <b>${nf(t.budget[k])} €</b></span>`).join('')}</div>`;
     } else {
-      h += `<p style="margin:6px 0 0">${t.why}</p>
-        <div class="facts"><div class="fact"><b>${t.whenIdea}</b><span>cuándo</span></div><div class="fact"><b>~${nf(t.budgetEst)} €</b><span>presupuesto</span></div><div class="fact"><b>${t.continent}</b><span>continente</span></div></div>`;
+      h += `<p style="margin:6px 0 0">${E(t.why)}</p>
+        <div class="facts"><div class="fact"><b>${E(t.whenIdea)}</b><span>cuándo</span></div><div class="fact"><b>~${nf(t.budgetEst)} €</b><span>presupuesto</span></div><div class="fact"><b>${E(t.continent)}</b><span>continente</span></div></div>`;
     }
     const pool = v ? visited : wishes, pi = pool.indexOf(t);
+    h += `<div id="gal" class="gal"></div>`;
+    if (adminUser && t._db) h += `<div class="nav"><button class="btn" id="edTrip">✎ Editar</button><button class="btn" id="delTrip">🗑 Borrar</button></div>`;
     h += `<div class="nav"><button class="btn" id="prev" ${pi <= 0 ? 'disabled style="opacity:.4"' : ''}>← Anterior</button><button class="btn" id="next" ${pi >= pool.length - 1 ? 'disabled style="opacity:.4"' : ''}>Siguiente →</button></div>`;
     body.innerHTML = h;
     body.scrollTop = 0;
+    if (t._db) ST.loadPhotos(t.id).then((ph) => {
+      if (sel !== i || !ph.length) return;
+      const hero = body.querySelector('.hero'); if (hero) { hero.style.backgroundImage = `url('${ph[0].data}')`; hero.firstChild.textContent = ''; }
+      const g = $('gal'); if (g) { g.innerHTML = ph.map((p) => `<img src="${p.data}" alt="" loading="lazy">`).join(''); g.onclick = (e) => { if (e.target.tagName === 'IMG') lightbox(e.target.src); }; }
+    }).catch(() => {});
+    const ed = $('edTrip'); if (ed) ed.onclick = () => AD.openEditor(edCtx(), t);
+    const dl = $('delTrip'); if (dl) dl.onclick = async () => {
+      if (!dl.dataset.armed) { dl.dataset.armed = '1'; dl.textContent = '¿Seguro? Pulsa otra vez'; setTimeout(() => { if (dl.isConnected) { delete dl.dataset.armed; dl.textContent = '🗑 Borrar'; } }, 4000); return; }
+      dl.disabled = true; dl.textContent = 'Borrando…';
+      try { await ST.deleteTrip(t.id); reloadTo(''); } catch (e) { dl.textContent = ST.friendlyErr(e); }
+    };
     $('back').onclick = () => { stopTour(); sel = -1; hideSel(); render(); };
     const step = (d) => { const n = pool[pi + d]; if (n) select(idxOf[n.id], true); };
     $('prev').onclick = () => step(-1); $('next').onclick = () => step(1);
@@ -431,14 +458,14 @@ function boot() {
       <div class="facts"><div class="fact"><b>${S.countries}</b><span>países</span></div><div class="fact"><b>${S.places}</b><span>destinos</span></div><div class="fact"><b>${S.days}</b><span>días</span></div>
       <div class="fact"><b>${nf(S.km)}</b><span>km</span></div><div class="fact"><b>${(S.km / 40075).toLocaleString('es-ES', { maximumFractionDigits: 1 })}×</b><span>vueltas al mundo</span></div><div class="fact"><b>${avgRate.toLocaleString('es-ES', { maximumFractionDigits: 1 })}★</b><span>nota media</span></div></div>
       <h4>Gasto por viaje</h4>
-      ${visited.map((t) => `<div class="bar" data-i="${idxOf[t.id]}" style="cursor:pointer"><span>${t.name}</span><div class="t"><i style="width:${total(t) / maxT * 100}%"></i></div><span>${nf(total(t))} €</span></div>`).join('')}
+      ${visited.map((t) => `<div class="bar" data-i="${idxOf[t.id]}" style="cursor:pointer"><span>${E(t.name)}</span><div class="t"><i style="width:${total(t) / maxT * 100}%"></i></div><span>${nf(total(t))} €</span></div>`).join('')}
       <h4>Reparto del gasto</h4>
       <div class="stack">${Object.keys(bud).map((k) => `<i style="width:${bud[k] / S.spend * 100}%;background:${BUDGET_COLORS[k]}"></i>`).join('')}</div>
       <div class="leg">${Object.keys(bud).map((k) => `<span><u style="background:${BUDGET_COLORS[k]}"></u>${BUDGET_LABELS[k]} <b>${Math.round(bud[k] / S.spend * 100)} %</b></span>`).join('')}</div>
       <h4>Viajes por año</h4>
       <div class="cols">${Object.keys(byYear).sort().map((y) => `<div><b>${byYear[y]}</b><i style="height:${byYear[y] / maxY * 70}%"></i>${y}</div>`).join('')}</div>
       <h4>Continentes</h4>
-      <div class="leg">${Object.entries(cont).map(([k, v]) => `<span>${k} <b>${v}</b></span>`).join('')}</div>
+      <div class="leg">${Object.entries(cont).map(([k, v]) => `<span>${E(k)} <b>${v}</b></span>`).join('')}</div>
       <h4>Los mejor valorados</h4>
       ${top.map(cardHTML).join('')}`;
   }
@@ -459,7 +486,13 @@ function boot() {
       <h4>Leyenda</h4>
       <p class="note"><span style="color:#ffb347">●</span> País visitado · <span style="color:#7fc4ff">●</span> por visitar. La línea dorada une los viajes por orden de fecha.</p>
       <h4>Autora</h4>
-      <p class="note">${BLOG.author}${BLOG.instagram ? ' · ' + BLOG.instagram : ''}</p>`;
+      <p class="note">${E(BLOG.author)}${BLOG.instagram ? ' · ' + E(BLOG.instagram) : ''}</p>
+      <div id="adm"></div>`;
+    const adm = $('adm');
+    if (adminUser) {
+      adm.innerHTML = `<p class="note">Sesión iniciada: <b>${E(adminUser.email)}</b></p><div id="siteForm"></div><button class="btn" id="logout" style="width:100%;margin-top:12px">Cerrar sesión</button>`;
+      AD.renderSiteForm($('siteForm'), BLOG, { onSaved: () => reloadTo('') });
+    } else AD.renderLoginBox(adm, { onDone: () => {} });
   }
   const toggles = { countries: (v) => bordersMesh.visible = v, route: (v) => routeGroup.visible = v, labels: (v) => labelsOn = v, clouds: (v) => { clouds.visible = v; earthMat.uniforms.uShadow.value = v ? 1 : 0; }, atmo: (v) => atmo.visible = v, stars: (v) => { sky.visible = v; starGroup.visible = v; }, grid: (v) => grid.visible = v, spin: (v) => controls.autoRotate = v };
   let labelsOn = true;
@@ -479,6 +512,9 @@ function boot() {
     const f = e.target.closest('[data-f]'); if (f) { filter = f.dataset.f; yearFilter = ''; render(); return; }
     const y = e.target.closest('[data-y]'); if (y) { yearFilter = yearFilter === y.dataset.y ? '' : y.dataset.y; render(); return; }
     if (e.target.id === 'tour') { touring ? stopTour() : startTour(); return; }
+    if (e.target.id === 'newTrip') { AD.openEditor(edCtx(), null); return; }
+    if (e.target.id === 'logout') { ST.logout(); return; }
+    if (e.target.id === 'goAdmin') { e.preventDefault(); tab = 'set'; render(); return; }
     const c = e.target.closest('[data-i]'); if (c && c.dataset.i !== undefined && /^\d+$/.test(c.dataset.i)) { stopTour(); select(+c.dataset.i, true); }
   });
 
@@ -626,6 +662,7 @@ function boot() {
     composer.setSize(innerWidth, innerHeight);
   });
 
+  ST.onAuth((u) => { adminUser = u; if (!document.getElementById('edSave')) render(); });
   render();
   applyTime();
   camera.position.copy(new THREE.Vector3(...eclDir(A.L + 0.75, 0.22)).multiplyScalar(4.2));
@@ -633,12 +670,13 @@ function boot() {
   { const p = spin.localToWorld(ll(25 * DEG, 10 * DEG, 1).clone()).normalize(); camera.position.copy(p.multiplyScalar(isMobile() ? 6.2 : 4.4)); }
   controls.update();
   requestAnimationFrame(frame);
+  try { const ot = sessionStorage.getItem('openTrip'); if (ot) { sessionStorage.removeItem('openTrip'); if (idxOf[ot] !== undefined) select(idxOf[ot], true); } } catch (e) { /* nada */ }
 
   window.travelApp = {
     select: (i) => { select(i, false); },
     setCam: (x, y, z) => { camera.position.set(x, y, z); controls.autoRotate = false; flight = null; },
     setLive: (b) => { liveSun = b; retime(); },
     setProg: (p) => { routeProg = p; },
-    setPanel, camera, spin, THREE, ALL, get vis() { return visited; }
+    setAdmin: (e) => { adminUser = e ? { email: e } : null; render(); }, newTrip: () => AD.openEditor(edCtx(), null), setPanel, camera, spin, THREE, ALL, get vis() { return visited; }
   };
 }
