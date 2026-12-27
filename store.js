@@ -64,7 +64,19 @@ export async function loadData() {
 export async function onAuth(cb) {
   try { const { auth, A } = await fbInit(); A.onAuthStateChanged(auth, cb); } catch (e) { cb(null); }
 }
-export async function login(email, pw) { const { auth, A } = await fbInit(); return A.signInWithEmailAndPassword(auth, email, pw); }
+// Acepta correo o teléfono. El teléfono (con prefijo, solo dígitos) se convierte en un correo interno.
+export const loginId = (v) => {
+  const t = String(v || '').trim();
+  if (t.includes('@')) return t.toLowerCase();
+  const d = t.replace(/\D/g, '');
+  return d ? `${d}@telefono.viaje` : '';
+};
+export async function login(idOrEmail, pw) {
+  const { auth, A } = await fbInit();
+  const email = loginId(idOrEmail);
+  if (!email) throw new Error('invalid-email');
+  return A.signInWithEmailAndPassword(auth, email, pw);
+}
 export async function logout() { const { auth, A } = await fbInit(); return A.signOut(auth); }
 export const friendlyErr = (e) => {
   const c = (e && (e.code || e.message)) || '';

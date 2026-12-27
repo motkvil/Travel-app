@@ -1,17 +1,17 @@
 // Editor de viajes (solo funciona con sesión iniciada; las reglas de Firestore lo exigen igualmente).
-import * as S from './store.js?v=3';
+import * as S from './store.js?v=4';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const lines = (t) => String(t || '').split('\n').map((x) => x.trim()).filter(Boolean);
 
 export function renderLoginBox(box, { onDone }) {
   box.innerHTML = `<h4>Acceso de la autora</h4>
-    <div class="f"><label>Correo</label><input id="lgE" type="email" autocomplete="username" inputmode="email"></div>
+    <div class="f"><label>Teléfono o correo</label><input id="lgE" type="text" autocomplete="username" placeholder="Con prefijo, ej. 34600123456"></div>
     <div class="f"><label>Contraseña</label><input id="lgP" type="password" autocomplete="current-password"></div>
     <button class="btn main" id="lgGo" style="width:100%">Entrar</button><p class="err" id="lgErr"></p>`;
   const go = async () => {
     const b = box.querySelector('#lgGo'); b.disabled = true; b.textContent = 'Entrando…';
-    try { await S.login(box.querySelector('#lgE').value.trim(), box.querySelector('#lgP').value); onDone(); }
+    try { await S.login(box.querySelector('#lgE').value, box.querySelector('#lgP').value); onDone(); }
     catch (e) { box.querySelector('#lgErr').textContent = S.friendlyErr(e); b.disabled = false; b.textContent = 'Entrar'; }
   };
   box.querySelector('#lgGo').onclick = go;

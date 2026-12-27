@@ -8,8 +8,8 @@ import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 import { astro, eclDir, DEG, EPS } from './astro.js';
 import { BUDGET_LABELS, BUDGET_COLORS } from './trips.js';
-import * as ST from './store.js?v=3';
-import * as AD from './admin.js?v=3';
+import * as ST from './store.js?v=4';
+import * as AD from './admin.js?v=4';
 import * as SH from './shaders.js';
 
 const $ = (id) => document.getElementById(id);
