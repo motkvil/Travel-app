@@ -104,9 +104,9 @@ export async function openEditor(ctx, trip) {
     const res = $q('#edRes'); res.innerHTML = '<p class="note">Buscando…</p>';
     try {
       const r = await S.geocode(q);
-      res.innerHTML = r.length ? r.map((x, i) => `<div class="res" data-i="${i}">${S.flagOf(x.cc)} <b>${esc(x.name)}</b> <span>${esc([x.region, x.country].filter(Boolean).join(', '))}</span></div>`).join('') : '<p class="note">Sin resultados.</p>';
+      res.innerHTML = r.length ? r.map((x, i) => `<div class="res" data-r="${i}">${S.flagOf(x.cc)} <b>${esc(x.name)}</b> <span>${esc([x.region, x.country].filter(Boolean).join(', '))}</span></div>`).join('') : '<p class="note">Sin resultados.</p>';
       res.onclick = async (e) => {
-        const el = e.target.closest('.res'); if (!el) return; const x = r[+el.dataset.i];
+        const el = e.target.closest('.res'); if (!el) return; const x = r[+el.dataset.r];
         const info = await S.countryByA2(x.cc);
         Object.assign(geo, { cc: S.flagOf(x.cc), iso: info.iso, continent: info.continent });
         $q('#edName').value = x.name; $q('#edCountry').value = x.country; $q('#edLat').value = x.lat.toFixed(4); $q('#edLon').value = x.lon.toFixed(4);

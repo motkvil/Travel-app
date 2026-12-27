@@ -515,6 +515,7 @@ function boot(DATA) {
     if (e.target.id === 'newTrip') { AD.openEditor(edCtx(), null); return; }
     if (e.target.id === 'logout') { ST.logout(); return; }
     if (e.target.id === 'goAdmin') { e.preventDefault(); tab = 'set'; render(); return; }
+    if (body.querySelector('#edSave')) return;
     const c = e.target.closest('[data-i]'); if (c && c.dataset.i !== undefined && /^\d+$/.test(c.dataset.i)) { stopTour(); select(+c.dataset.i, true); }
   });
 
