@@ -19,16 +19,21 @@ export function createVector(o) {
   cv.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none;cursor:grab';
   o.anchor.after(cv);
   const ctx = cv.getContext('2d');
-  let W = 0, H = 0, DPR = 1;
+  // segunda capa (ruta, pines, etiquetas): barata, se repinta sin tocar el globo
+  const cv2 = document.createElement('canvas');
+  cv2.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block;pointer-events:none';
+  cv.after(cv2);
+  const ctx2 = cv2.getContext('2d');
+  let W = 0, H = 0, DPR = 1, DPR2 = 1;
 
-  const proj = geoOrthographic().clipAngle(90).precision(0.7);
-  const path = geoPath(proj, ctx);
+  const proj = geoOrthographic().clipAngle(90).precision(1);
+  const path = geoPath(proj, ctx), path2 = geoPath(proj, ctx2);
   const grat = geoGraticule10();
 
-  const opt = { countries: true, route: true, labels: true, grid: true, spin: true };
+  const opt = { countries: true, route: true, labels: true, grid: true, spin: false };
   let rot = [10, 25], z = 1, sel = -1, hiLeg = -1, flight = null, drag = null, pinch = null;
   let ox = 0, oy = 0, dirty = true, countries = [], routeProg = 0;
-  let last = performance.now(), lastDraw = 0, pinScr = [];
+  let last = performance.now(), lastBase = 0, lastTop = 0, pinScr = [], lastView = [0, 0, 1, 0, 0], topNeeded = true;
 
   /* ---------- ruta: arcos de círculo máximo, muestreados una sola vez ---------- */
   const legs = [];
@@ -41,10 +46,19 @@ export function createVector(o) {
   const allPts = legs.flat();
 
   function resize() {
-    DPR = Math.min(window.devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight;
-    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); ctx.setTransform(DPR, 0, 0, DPR, 0, 0); dirty = true;
+    const d = window.devicePixelRatio || 1; DPR = Math.min(d, 1.5); DPR2 = Math.min(d, 2); W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    cv2.width = Math.round(W * DPR2); cv2.height = Math.round(H * DPR2); ctx2.setTransform(DPR2, 0, 0, DPR2, 0, 0); dirty = true; topNeeded = true;
   }
   resize();
+
+  // versión simplificada de cada anillo (para vistas lejanas, donde los detalles finos no se ven)
+  const dec = (r, tol) => {
+    const o = [r[0]]; let l = r[0];
+    for (let i = 1; i < r.length - 1; i++) { const p = r[i]; if (Math.abs(p[0] - l[0]) + Math.abs(p[1] - l[1]) >= tol) { o.push(p); l = p; } }
+    o.push(r[r.length - 1]);
+    return o.length >= 4 ? o : r;
+  };
 
   function setBorders(data) {
     countries = [];
@@ -55,11 +69,14 @@ export function createVector(o) {
         const rings = poly.map((r) => { const c = []; for (let i = 0; i < r.length; i += 2) c.push([r[i], r[i + 1]]); return c; });
         let a = 1e9, b = -1e9, c2 = 1e9, d = -1e9;
         for (const p of rings[0]) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < c2) c2 = p[1]; if (p[1] > d) d = p[1]; }
-        ps.push({ s: Math.max(b - a, d - c2), f: { type: 'Polygon', coordinates: rings } });
+        const cl = (a <= 0 && b >= 0) || (c2 <= 0 && d >= 0) ? 1 : Math.cos(Math.min(Math.abs(c2), Math.abs(d)) * D2R);
+        const rad = Math.min(Math.PI, Math.hypot((b - a) * (c2 <= 0 && d >= 0 ? 1 : cl), d - c2) / 2 * D2R + 0.01);
+        ps.push({ s: Math.max(b - a, d - c2), c: [(a + b) / 2, (c2 + d) / 2], rad,
+          f: { type: 'Polygon', coordinates: rings }, fl: { type: 'Polygon', coordinates: rings.map((r) => dec(r, 0.25)) } });
       }
       countries.push({ a3, ps });
     }
-    dirty = true;
+    dirty = true; wake();
   }
 
   const tOff = () => {
@@ -71,9 +88,10 @@ export function createVector(o) {
   const wcache = new Map();
   const tw = (s, font) => { const k = font + s; let w = wcache.get(k); if (w === undefined) { ctx.font = font; w = ctx.measureText(s).width; wcache.set(k, w); } return w; };
 
-  function draw(now) {
-    const R0 = Math.min(W, H) * 0.40, R = R0 * z, cx = W / 2 - ox, cy = H / 2 - oy;
-    proj.scale(R).translate([cx, cy]).rotate([-rot[0], -rot[1]]);
+  const setView = (v) => { const R = Math.min(W, H) * 0.40 * v[2]; proj.scale(R).translate([W / 2 - v[3], H / 2 - v[4]]).rotate([-v[0], -v[1]]); return R; };
+
+  function drawBase() {
+    const R = setView(lastView), cx = W / 2 - lastView[3], cy = H / 2 - lastView[4];
     ctx.clearRect(0, 0, W, H);
     const bgG = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.75);
     bgG.addColorStop(0, '#0a1226'); bgG.addColorStop(1, '#03060f');
@@ -89,11 +107,12 @@ export function createVector(o) {
 
     if (opt.countries) {
       const minS = 1.4 / (R * D2R);                   // polígonos más pequeños que ~1.4 px se omiten
+      const low = R * 0.25 * D2R < 2, cen = [lastView[0], lastView[1]];
       ctx.lineJoin = 'round';
       for (const c of countries) {
         const v = visIso.has(c.a3), w = wishIso.has(c.a3);
         ctx.beginPath(); let any = false;
-        for (const p of c.ps) { if (p.s < minS) continue; path(p.f); any = true; }
+        for (const p of c.ps) { if (p.s < minS || geoDistance(cen, p.c) - p.rad > 1.6) continue; path(low ? p.fl : p.f); any = true; }
         if (!any) continue;
         ctx.fillStyle = v ? '#c98a3a' : w ? '#2f5f9e' : '#1c2c54'; ctx.fill();
         ctx.strokeStyle = v ? 'rgba(255,205,120,.75)' : w ? 'rgba(150,210,255,.55)' : 'rgba(8,14,32,.85)';
@@ -102,6 +121,12 @@ export function createVector(o) {
     }
     ctx.beginPath(); path({ type: 'Sphere' }); ctx.strokeStyle = 'rgba(140,180,255,.5)'; ctx.lineWidth = 1.2; ctx.stroke();
 
+  }
+
+  function drawTop(now) {
+    setView(lastView);
+    const ctx = ctx2, path = path2, rot = lastView;
+    ctx.clearRect(0, 0, W, H);
     // ruta: se dibuja sola y luego queda con trazo animado; el tramo seleccionado se resalta
     if (opt.route && legs.length) {
       const pr = ease(routeProg) * legs.length, ph = (now / 1000 * 36) % 28;
@@ -164,7 +189,7 @@ export function createVector(o) {
   function flyTo(lon, lat, zt, dur) {
     const d = geoDistance([rot[0], rot[1]], [lon, lat]);
     flight = { t0: performance.now(), dur: dur * 1000, from: [wrap(rot[0]), rot[1]], fz: z, to: [lon, lat], tz: zt, dip: Math.min(0.32, d * 0.22) };
-    opt.spin = false;
+    opt.spin = false; wake();
   }
   function flyToTrip(t, prev) {
     const mob = o.isMobile();
@@ -198,13 +223,31 @@ export function createVector(o) {
     const [tx, ty] = tOff();
     if (Math.abs(tx - ox) > 0.3 || Math.abs(ty - oy) > 0.3) { ox += (tx - ox) * Math.min(1, dt * 5); oy += (ty - oy) * Math.min(1, dt * 5); busy = true; }
     else { ox = tx; oy = ty; }
-    if (routeProg < 1) { routeProg = Math.min(1, routeProg + dt / 4.5); busy = true; }
-    const anim = busy || opt.spin || opt.route || sel >= 0;
-    if (!anim && !dirty) return;
-    if (!busy && !dirty && now - lastDraw < 33) return;                 // en reposo: 30 fps máx.
-    lastDraw = now; dirty = false;
-    draw(now);
+    if (routeProg < 1) routeProg = Math.min(1, routeProg + dt / 4.5);
+    // el globo (lo caro) solo se repinta si la vista cambia: a tope al arrastrar/volar, ~12 fps con giro lento
+    const view = [rot[0], rot[1], z, ox, oy];
+    const changed = dirty || view.some((v, k) => v !== lastView[k]);
+    let pending = false;
+    if (changed) { if (now - lastBase >= (busy ? 0 : 80)) { lastView = view; lastBase = now; dirty = false; topNeeded = true; drawBase(); } else pending = true; }
+    // capa de ruta y pines: barata, 15-30 fps solo si hay algo animado
+    const topAnim = opt.route || sel >= 0;
+    if (topNeeded || (topAnim && now - lastTop >= (routeProg < 1 ? 33 : 83))) { lastTop = now; topNeeded = false; drawTop(now); }
+    // cuándo toca el siguiente fotograma: 0 = ya (rAF), >0 = ms de espera, -1 = nada que animar (el bucle se duerme)
+    if (busy) return 0;
+    if (routeProg < 1) return 33;
+    if (pending) return 40;
+    if (opt.spin || topAnim) return 80;
+    return -1;
   }
+
+  let running = false;
+  function loop(now) {
+    const w = frame(now);
+    if (w === 0) requestAnimationFrame(loop);
+    else if (w > 0) setTimeout(() => requestAnimationFrame(loop), w);
+    else running = false;
+  }
+  function wake() { if (running) return; running = true; last = performance.now(); requestAnimationFrame(loop); }
 
   /* ---------- interacción ---------- */
   const ptrs = new Map();
@@ -212,7 +255,7 @@ export function createVector(o) {
   cv.addEventListener('pointerdown', (e) => {
     try { cv.setPointerCapture(e.pointerId); } catch (x) { /* nada */ }
     ptrs.set(e.pointerId, [e.clientX, e.clientY]);
-    flight = null; o.onUser();
+    flight = null; o.onUser(); wake();
     if (ptrs.size === 1) drag = { x: e.clientX, y: e.clientY, r: [rot[0], rot[1]], moved: false };
     else if (ptrs.size === 2) { drag = null; const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z }; }
     cv.style.cursor = 'grabbing';
@@ -238,15 +281,15 @@ export function createVector(o) {
     ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; if (ptrs.size === 0) drag = null;
   };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
-  cv.addEventListener('wheel', (e) => { e.preventDefault(); flight = null; o.onUser(); z = clamp(z * Math.exp(-e.deltaY * 0.0012), 0.6, 16); dirty = true; }, { passive: false });
+  cv.addEventListener('wheel', (e) => { e.preventDefault(); flight = null; o.onUser(); z = clamp(z * Math.exp(-e.deltaY * 0.0012), 0.6, 16); dirty = true; wake(); }, { passive: false });
 
   return {
-    canvas: cv, opt, resize,
+    canvas: cv, opt, resize: () => { resize(); wake(); },
     setBorders,
-    setOpt(k, v) { opt[k] = v; dirty = true; },
-    select(i, leg) { sel = i; hiLeg = leg; dirty = true; },
-    flyToTrip, home, frame,
+    setOpt(k, v) { opt[k] = v; dirty = true; topNeeded = true; wake(); },
+    select(i, leg) { sel = i; hiLeg = leg; topNeeded = true; wake(); },
+    flyToTrip, home, wake, start: wake,
     state: () => ({ rot: [...rot], z, sel, hiLeg, flying: !!flight, routeProg, countries: countries.length }),
-    jump(lon, lat, zz) { flight = null; rot = [lon, lat]; if (zz) z = zz; routeProg = 1; dirty = true; }
+    jump(lon, lat, zz) { flight = null; rot = [lon, lat]; if (zz) z = zz; routeProg = 1; dirty = true; topNeeded = true; wake(); }
   };
 }

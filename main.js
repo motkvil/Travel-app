@@ -8,9 +8,9 @@ import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 import { astro, eclDir, DEG, EPS } from './astro.js';
 import { BUDGET_LABELS, BUDGET_COLORS } from './trips.js';
-import * as ST from './store.js?v=9';
-import * as AD from './admin.js?v=9';
-import * as MP from './map.js?v=9';
+import * as ST from './store.js?v=10';
+import * as AD from './admin.js?v=10';
+import * as MP from './map.js?v=10';
 import * as SH from './shaders.js';
 
 const $ = (id) => document.getElementById(id);
@@ -22,7 +22,7 @@ async function boot(DATA) {
   const TRIPS = DATA.trips, BLOG = DATA.blog;
   // estilo del globo: 'vector' (plano y ligero, sin WebGL) o '3d' (realista). ?estilo=vector lo fija desde la URL.
   const VEC = (() => { try { const q = new URLSearchParams(location.search).get('estilo'); if (q) { localStorage.setItem('diarioEstilo', q === 'vector' ? 'vector' : '3d'); history.replaceState(null, '', location.pathname + location.hash); } return localStorage.getItem('diarioEstilo') === 'vector'; } catch (e) { return false; } })();
-  const VM = VEC ? await import('./vector.js?v=9') : null;
+  const VM = VEC ? await import('./vector.js?v=10') : null;
   let V = null;
   /* ---------- renderer, escena, cámara ---------- */
   const canvas = $('gl');
@@ -380,7 +380,7 @@ async function boot(DATA) {
   tabsEl.onclick = (e) => { const k = e.target.dataset && e.target.dataset.k; if (k === 'home') { goHome(); } else if (k) { stopTour(); tab = k; sel = -1; hideSel(); render(); } };
   const isMobile = () => innerWidth <= 760;
   let panelOpen = true;
-  function setPanel(v) { panelOpen = v; side.classList.toggle('closed', !v); $('fab').textContent = v ? '✕' : '☰ Viajes'; }
+  function setPanel(v) { panelOpen = v; if (V) V.wake(); side.classList.toggle('closed', !v); $('fab').textContent = v ? '✕' : '☰ Viajes'; }
   $('fab').onclick = () => setPanel(!panelOpen);
   setPanel(panelOpen);
 
@@ -639,9 +639,9 @@ async function boot(DATA) {
   const v3 = new THREE.Vector3();
   let last = performance.now();
   function frame(now) {
+    if (VEC) return;                      // el modo vectorial tiene su propio bucle (V.start)
     requestAnimationFrame(frame);
     const dt = Math.min((now - last) / 1000, 0.1); last = now;
-    if (VEC) { if (V) V.frame(now); return; }     // modo vectorial: nada de WebGL
 
     // tiempo: transición suave (sincronizada con el vuelo) hacia la hora objetivo por el camino corto
     if (tm) {
@@ -727,6 +727,7 @@ async function boot(DATA) {
       onPick: (i) => { stopTour(); select(i, true); },
       onUser: () => { if (V.opt.spin) { V.setOpt('spin', false); const c = body.querySelector('[data-k="spin"]'); if (c) c.checked = false; togState.spin = false; } if (touring) stopTour(); }
     });
+    V.start();
     ST.loadBorders().then((d) => V.setBorders(d)).catch((e) => console.warn('fronteras', e))
       .finally(() => { $('loadBar').style.width = '100%'; setTimeout(() => $('load').classList.add('gone'), 250); });
   }

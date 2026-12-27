@@ -1,5 +1,5 @@
 // Editor de viajes (solo funciona con sesión iniciada; las reglas de Firestore lo exigen igualmente).
-import * as S from './store.js?v=9';
+import * as S from './store.js?v=10';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const lines = (t) => String(t || '').split('\n').map((x) => x.trim()).filter(Boolean);
