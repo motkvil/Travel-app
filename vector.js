@@ -1,0 +1,252 @@
+// ============================================================
+//  Globo VECTORIAL: segundo estilo, plano y ligero (canvas 2D, sin WebGL).
+//  Misma interfaz que el 3D: volar a un viaje, resaltar el tramo, inicio, pines clicables.
+// ============================================================
+import { geoOrthographic, geoPath, geoGraticule10, geoDistance, geoInterpolate } from './lib/d3geo.min.js';
+
+const D2R = Math.PI / 180, RAD2DEG = 180 / Math.PI;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const ease = (u) => u * u * (3 - 2 * u);
+const wrap = (l) => ((l + 540) % 360) - 180;
+
+export function createVector(o) {
+  const T = o.trips;
+  const visited = T.filter((t) => t.status === 'visited');            // ya vienen ordenadas por fecha
+  const visIso = new Set(visited.map((t) => t.iso)), wishIso = new Set(T.filter((t) => t.status === 'wish').map((t) => t.iso));
+
+  const cv = document.createElement('canvas');
+  cv.id = 'gl2';
+  cv.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:none;cursor:grab';
+  o.anchor.after(cv);
+  const ctx = cv.getContext('2d');
+  let W = 0, H = 0, DPR = 1;
+
+  const proj = geoOrthographic().clipAngle(90).precision(0.7);
+  const path = geoPath(proj, ctx);
+  const grat = geoGraticule10();
+
+  const opt = { countries: true, route: true, labels: true, grid: true, spin: true };
+  let rot = [10, 25], z = 1, sel = -1, hiLeg = -1, flight = null, drag = null, pinch = null;
+  let ox = 0, oy = 0, dirty = true, countries = [], routeProg = 0;
+  let last = performance.now(), lastDraw = 0, pinScr = [];
+
+  /* ---------- ruta: arcos de círculo máximo, muestreados una sola vez ---------- */
+  const legs = [];
+  for (let i = 1; i < visited.length; i++) {
+    const a = [visited[i - 1].lon, visited[i - 1].lat], b = [visited[i].lon, visited[i].lat];
+    const it = geoInterpolate(a, b), n = Math.max(6, Math.ceil(geoDistance(a, b) * RAD2DEG / 2));
+    const pts = []; for (let k = 0; k <= n; k++) pts.push(it(k / n));
+    legs.push(pts);
+  }
+  const allPts = legs.flat();
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); ctx.setTransform(DPR, 0, 0, DPR, 0, 0); dirty = true;
+  }
+  resize();
+
+  function setBorders(data) {
+    countries = [];
+    for (const [a3, , , polys] of data) {
+      if (a3 === 'ATA') continue;
+      const ps = [];
+      for (const poly of polys) {
+        const rings = poly.map((r) => { const c = []; for (let i = 0; i < r.length; i += 2) c.push([r[i], r[i + 1]]); return c; });
+        let a = 1e9, b = -1e9, c2 = 1e9, d = -1e9;
+        for (const p of rings[0]) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < c2) c2 = p[1]; if (p[1] > d) d = p[1]; }
+        ps.push({ s: Math.max(b - a, d - c2), f: { type: 'Polygon', coordinates: rings } });
+      }
+      countries.push({ a3, ps });
+    }
+    dirty = true;
+  }
+
+  const tOff = () => {
+    const open = o.panelOpen(), mob = o.isMobile();
+    return [open && !mob ? 200 : 0, open && mob ? H * 0.22 : 0];
+  };
+
+  /* ---------- dibujo ---------- */
+  const wcache = new Map();
+  const tw = (s, font) => { const k = font + s; let w = wcache.get(k); if (w === undefined) { ctx.font = font; w = ctx.measureText(s).width; wcache.set(k, w); } return w; };
+
+  function draw(now) {
+    const R0 = Math.min(W, H) * 0.40, R = R0 * z, cx = W / 2 - ox, cy = H / 2 - oy;
+    proj.scale(R).translate([cx, cy]).rotate([-rot[0], -rot[1]]);
+    ctx.clearRect(0, 0, W, H);
+    const bgG = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.75);
+    bgG.addColorStop(0, '#0a1226'); bgG.addColorStop(1, '#03060f');
+    ctx.fillStyle = bgG; ctx.fillRect(0, 0, W, H);
+    // halo plano alrededor del globo
+    if (R < 2500) {
+      const g = ctx.createRadialGradient(cx, cy, R * 0.98, cx, cy, R * 1.16);
+      g.addColorStop(0, 'rgba(90,150,255,.26)'); g.addColorStop(1, 'rgba(90,150,255,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, R * 1.16, 0, 7); ctx.fill();
+    }
+    ctx.beginPath(); path({ type: 'Sphere' }); ctx.fillStyle = '#0d1a3a'; ctx.fill();
+    if (opt.grid) { ctx.beginPath(); path(grat); ctx.strokeStyle = 'rgba(120,160,255,.10)'; ctx.lineWidth = 0.6; ctx.stroke(); }
+
+    if (opt.countries) {
+      const minS = 1.4 / (R * D2R);                   // polígonos más pequeños que ~1.4 px se omiten
+      ctx.lineJoin = 'round';
+      for (const c of countries) {
+        const v = visIso.has(c.a3), w = wishIso.has(c.a3);
+        ctx.beginPath(); let any = false;
+        for (const p of c.ps) { if (p.s < minS) continue; path(p.f); any = true; }
+        if (!any) continue;
+        ctx.fillStyle = v ? '#c98a3a' : w ? '#2f5f9e' : '#1c2c54'; ctx.fill();
+        ctx.strokeStyle = v ? 'rgba(255,205,120,.75)' : w ? 'rgba(150,210,255,.55)' : 'rgba(8,14,32,.85)';
+        ctx.lineWidth = v || w ? 0.9 : 0.55; ctx.stroke();
+      }
+    }
+    ctx.beginPath(); path({ type: 'Sphere' }); ctx.strokeStyle = 'rgba(140,180,255,.5)'; ctx.lineWidth = 1.2; ctx.stroke();
+
+    // ruta: se dibuja sola y luego queda con trazo animado; el tramo seleccionado se resalta
+    if (opt.route && legs.length) {
+      const pr = ease(routeProg) * legs.length, ph = (now / 1000 * 36) % 28;
+      const seg = (k) => {
+        const f = clamp(pr - k, 0, 1); if (f <= 0) return null;
+        const L = legs[k], m = Math.max(2, Math.ceil(f * (L.length - 1)) + 1);
+        return { type: 'LineString', coordinates: L.slice(0, m) };
+      };
+      ctx.lineCap = 'round';
+      for (let pass = 0; pass < 2; pass++) {
+        for (let k = 0; k < legs.length; k++) {
+          const hi = k === hiLeg; if ((pass === 1) !== hi) continue;
+          const g = seg(k); if (!g) continue;
+          ctx.beginPath(); path(g);
+          ctx.globalAlpha = hiLeg < 0 || hi ? 1 : 0.3;
+          if (hi) { ctx.setLineDash([]); ctx.strokeStyle = '#ffdc8c'; ctx.lineWidth = 3.2; }
+          else { ctx.setLineDash([8, 6]); ctx.lineDashOffset = -ph; ctx.strokeStyle = '#ffc46b'; ctx.lineWidth = 1.8; }
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1; ctx.setLineDash([]);
+      if (routeProg >= 1 && allPts.length) {
+        const q = allPts[Math.floor(((now / 14000) % 1) * (allPts.length - 1))], p = proj(q);
+        if (p && geoDistance([rot[0], rot[1]], q) < 1.5) { ctx.beginPath(); ctx.arc(p[0], p[1], 3.2, 0, 7); ctx.fillStyle = '#fff3d6'; ctx.fill(); }
+      }
+    }
+
+    // pines
+    const cen = [rot[0], rot[1]], pulse = (now % 1400) / 1400, pl = [];
+    pinScr = new Array(T.length).fill(null);
+    for (let i = 0; i < T.length; i++) {
+      const t = T[i];
+      if (geoDistance(cen, [t.lon, t.lat]) > 1.45) continue;
+      const p = proj([t.lon, t.lat]); if (!p || p[0] < -40 || p[0] > W + 40 || p[1] < -40 || p[1] > H + 40) continue;
+      pinScr[i] = p;
+      const v = t.status === 'visited', col = v ? '#ffb454' : '#5aa9ff', s = i === sel;
+      if (s) { ctx.beginPath(); ctx.arc(p[0], p[1], 8 + pulse * 14, 0, 7); ctx.fillStyle = col; ctx.globalAlpha = 0.5 * (1 - pulse); ctx.fill(); ctx.globalAlpha = 1; }
+      ctx.beginPath(); ctx.arc(p[0], p[1], s ? 9 : 6.5, 0, 7); ctx.fillStyle = col + '38'; ctx.fill();
+      ctx.beginPath(); ctx.arc(p[0], p[1], s ? 5.2 : 3.8, 0, 7); ctx.fillStyle = col; ctx.fill();
+      ctx.strokeStyle = '#070b17'; ctx.lineWidth = 1.5; ctx.stroke();
+      pl.push({ i, x: p[0], y: p[1], pr: s ? 0 : v ? 1 : 2 });
+    }
+    // etiquetas sin pisarse (prioridad: seleccionada, visitadas, por visitar)
+    if (opt.labels) {
+      pl.sort((a, b) => a.pr - b.pr);
+      const placed = [];
+      ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.lineJoin = 'round';
+      for (const c of pl) {
+        const s = c.i === sel, font = (s ? '600 13px' : '500 11.5px') + ' system-ui,sans-serif', name = T[c.i].name, w = tw(name, font);
+        const r = { x: c.x + 10, y: c.y - 8, w, h: 16 };
+        if (placed.some((q) => r.x < q.x + q.w + 4 && r.x + r.w + 4 > q.x && r.y < q.y + q.h && r.y + r.h > q.y)) continue;
+        placed.push(r);
+        ctx.font = font; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(5,9,20,.85)'; ctx.strokeText(name, r.x, c.y);
+        ctx.fillStyle = s ? '#fff' : 'rgba(222,233,255,.88)'; ctx.fillText(name, r.x, c.y);
+      }
+    }
+  }
+
+  /* ---------- vuelos ---------- */
+  function flyTo(lon, lat, zt, dur) {
+    const d = geoDistance([rot[0], rot[1]], [lon, lat]);
+    flight = { t0: performance.now(), dur: dur * 1000, from: [wrap(rot[0]), rot[1]], fz: z, to: [lon, lat], tz: zt, dip: Math.min(0.32, d * 0.22) };
+    opt.spin = false;
+  }
+  function flyToTrip(t, prev) {
+    const mob = o.isMobile();
+    if (prev) {
+      const a = [prev.lon, prev.lat], b = [t.lon, t.lat], ang = geoDistance(a, b);
+      if (ang * 6371 < 2500) {
+        // tramo corto: se acerca hasta encuadrar los dos puntos
+        const m = geoInterpolate(a, b)(0.5), [tox, toy] = tOff();
+        const fit = 0.34 * Math.min(W - 2 * tox, H - 2 * toy), R0 = Math.min(W, H) * 0.40;
+        flyTo(m[0], m[1], clamp(fit / (Math.sin(ang / 2) * R0), 1.25, 9), 2.6);
+        return;
+      }
+    }
+    flyTo(t.lon, t.lat, mob ? 1.3 : 1.35, 2.2);
+  }
+  const home = () => flyTo(10, 25, 1, 2.4);
+
+  /* ---------- bucle ---------- */
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    let busy = false;
+    if (flight) {
+      const u = Math.min((now - flight.t0) / flight.dur, 1), e = ease(u);
+      rot[0] = flight.from[0] + (((flight.to[0] - flight.from[0] + 540) % 360) - 180) * e;
+      rot[1] = flight.from[1] + (flight.to[1] - flight.from[1]) * e;
+      z = Math.exp(Math.log(flight.fz) + (Math.log(flight.tz) - Math.log(flight.fz)) * e) * (1 - flight.dip * Math.sin(Math.PI * e));
+      if (u >= 1) { z = flight.tz; flight = null; }
+      busy = true;
+    } else if (opt.spin && !drag && !pinch) rot[0] = wrap(rot[0] + dt * 0.9);
+    if (drag || pinch) busy = true;
+    const [tx, ty] = tOff();
+    if (Math.abs(tx - ox) > 0.3 || Math.abs(ty - oy) > 0.3) { ox += (tx - ox) * Math.min(1, dt * 5); oy += (ty - oy) * Math.min(1, dt * 5); busy = true; }
+    else { ox = tx; oy = ty; }
+    if (routeProg < 1) { routeProg = Math.min(1, routeProg + dt / 4.5); busy = true; }
+    const anim = busy || opt.spin || opt.route || sel >= 0;
+    if (!anim && !dirty) return;
+    if (!busy && !dirty && now - lastDraw < 33) return;                 // en reposo: 30 fps máx.
+    lastDraw = now; dirty = false;
+    draw(now);
+  }
+
+  /* ---------- interacción ---------- */
+  const ptrs = new Map();
+  const Rnow = () => Math.min(W, H) * 0.40 * z;
+  cv.addEventListener('pointerdown', (e) => {
+    try { cv.setPointerCapture(e.pointerId); } catch (x) { /* nada */ }
+    ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+    flight = null; o.onUser();
+    if (ptrs.size === 1) drag = { x: e.clientX, y: e.clientY, r: [rot[0], rot[1]], moved: false };
+    else if (ptrs.size === 2) { drag = null; const [a, b] = [...ptrs.values()]; pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z }; }
+    cv.style.cursor = 'grabbing';
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pinch && ptrs.size >= 2) { const [a, b] = [...ptrs.values()]; z = clamp(pinch.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d, 0.6, 16); dirty = true; return; }
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
+    if (!drag.moved) return;
+    const k = RAD2DEG / Rnow();
+    rot[0] = wrap(drag.r[0] - dx * k); rot[1] = clamp(drag.r[1] + dy * k, -85, 85); dirty = true;
+  });
+  const up = (e) => {
+    cv.style.cursor = 'grab';
+    if (drag && !drag.moved && ptrs.size === 1 && e.type === 'pointerup') {
+      let best = -1, bd = 28;
+      pinScr.forEach((p, i) => { if (!p) return; const d = Math.hypot(p[0] - e.clientX, p[1] - e.clientY); if (d < bd) { bd = d; best = i; } });
+      if (best >= 0) o.onPick(best);
+    }
+    ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; if (ptrs.size === 0) drag = null;
+  };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  cv.addEventListener('wheel', (e) => { e.preventDefault(); flight = null; o.onUser(); z = clamp(z * Math.exp(-e.deltaY * 0.0012), 0.6, 16); dirty = true; }, { passive: false });
+
+  return {
+    canvas: cv, opt, resize,
+    setBorders,
+    setOpt(k, v) { opt[k] = v; dirty = true; },
+    select(i, leg) { sel = i; hiLeg = leg; dirty = true; },
+    flyToTrip, home, frame,
+    state: () => ({ rot: [...rot], z, sel, hiLeg, flying: !!flight, routeProg, countries: countries.length }),
+    jump(lon, lat, zz) { flight = null; rot = [lon, lat]; if (zz) z = zz; routeProg = 1; dirty = true; }
+  };
+}

@@ -8,9 +8,9 @@ import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 import { astro, eclDir, DEG, EPS } from './astro.js';
 import { BUDGET_LABELS, BUDGET_COLORS } from './trips.js';
-import * as ST from './store.js?v=8';
-import * as AD from './admin.js?v=8';
-import * as MP from './map.js?v=8';
+import * as ST from './store.js?v=9';
+import * as AD from './admin.js?v=9';
+import * as MP from './map.js?v=9';
 import * as SH from './shaders.js';
 
 const $ = (id) => document.getElementById(id);
@@ -18,8 +18,12 @@ const showErr = (m) => { const e = $('err'); e.style.display = 'flex'; e.textCon
 
 ST.loadData().then((d) => boot(d)).catch((err) => { console.error(err); showErr('No se pudo iniciar: ' + (err && err.message || err)); });
 
-function boot(DATA) {
+async function boot(DATA) {
   const TRIPS = DATA.trips, BLOG = DATA.blog;
+  // estilo del globo: 'vector' (plano y ligero, sin WebGL) o '3d' (realista). ?estilo=vector lo fija desde la URL.
+  const VEC = (() => { try { const q = new URLSearchParams(location.search).get('estilo'); if (q) { localStorage.setItem('diarioEstilo', q === 'vector' ? 'vector' : '3d'); history.replaceState(null, '', location.pathname + location.hash); } return localStorage.getItem('diarioEstilo') === 'vector'; } catch (e) { return false; } })();
+  const VM = VEC ? await import('./vector.js?v=9') : null;
+  let V = null;
   /* ---------- renderer, escena, cámara ---------- */
   const canvas = $('gl');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -49,6 +53,7 @@ function boot(DATA) {
   const tl = new THREE.TextureLoader(mgr);
   const aniso = renderer.capabilities.getMaxAnisotropy();
   const tex = (f, srgb) => {
+    if (VEC) return new THREE.Texture();      // en modo vectorial no se descargan texturas
     const t = tl.load('./tex/' + f);
     t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     t.anisotropy = aniso;
@@ -165,7 +170,7 @@ function boot(DATA) {
   grid.visible = false;
   spin.add(grid);
   /* ---------- fronteras y países coloreados ---------- */
-  const bCanvas = document.createElement('canvas'); bCanvas.width = 4096; bCanvas.height = 2048;
+  const bCanvas = document.createElement('canvas'); bCanvas.width = VEC ? 16 : 4096; bCanvas.height = VEC ? 8 : 2048;
   const bTex = new THREE.CanvasTexture(bCanvas);
   bTex.colorSpace = THREE.SRGBColorSpace; bTex.anisotropy = aniso;
   const bordersMat = new THREE.ShaderMaterial({
@@ -177,7 +182,7 @@ function boot(DATA) {
   const bordersMesh = new THREE.Mesh(new THREE.SphereGeometry(1.0015, 128, 64), bordersMat);
   bordersMesh.renderOrder = 1;
   spin.add(bordersMesh);
-  ST.loadBorders().then((data) => {
+  (VEC ? Promise.resolve([]) : ST.loadBorders()).then((data) => {
     const g = bCanvas.getContext('2d'), W = bCanvas.width, Hh = bCanvas.height;
     const vis = new Set(TRIPS.filter((t) => t.status === 'visited').map((t) => t.iso));
     const wsh = new Set(TRIPS.filter((t) => t.status === 'wish').map((t) => t.iso));
@@ -488,18 +493,22 @@ function boot(DATA) {
   }
 
   function renderSet() {
-    body.innerHTML = `<h4>Capas</h4>
+    const ck = (k, d) => ((V ? V.opt[k] : d) ? 'checked' : '');
+    body.innerHTML = `<h4>Estilo del globo</h4>
+      <select id="style"><option value="3d" ${VEC ? '' : 'selected'}>Realista 3D</option><option value="vector" ${VEC ? 'selected' : ''}>Vectorial ligero</option></select>
+      <p class="note">${VEC ? 'Plano y ligero: casi no gasta batería ni calienta el equipo.' : 'El vectorial es plano y ligero; mejor si el equipo va justo.'}</p>
+      <h4>Capas</h4>
       <label class="tg"><input type="checkbox" data-k="countries" checked> Fronteras y países coloreados</label>
       <label class="tg"><input type="checkbox" data-k="route" checked> Ruta entre destinos</label>
       <label class="tg"><input type="checkbox" data-k="labels" checked> Etiquetas de los destinos</label>
-      <label class="tg"><input type="checkbox" data-k="clouds" checked> Nubes</label>
+      ${VEC ? '' : `<label class="tg"><input type="checkbox" data-k="clouds" checked> Nubes</label>
       <label class="tg"><input type="checkbox" data-k="atmo" checked> Atmósfera</label>
-      <label class="tg"><input type="checkbox" data-k="stars" checked> Estrellas</label>
-      <label class="tg"><input type="checkbox" data-k="grid"> Meridianos y paralelos</label>
-      <label class="tg"><input type="checkbox" data-k="spin" ${controls.autoRotate ? 'checked' : ''}> Giro automático</label>
-      <h4>Luz</h4>
+      <label class="tg"><input type="checkbox" data-k="stars" checked> Estrellas</label>`}
+      <label class="tg"><input type="checkbox" data-k="grid" ${ck('grid', false)}> Meridianos y paralelos</label>
+      <label class="tg"><input type="checkbox" data-k="spin" ${V ? ck('spin') : controls.autoRotate ? 'checked' : ''}> Giro automático</label>
+      ${VEC ? '' : `<h4>Luz</h4>
       <select id="light"><option value="day" ${liveSun ? '' : 'selected'}>Siempre de día en el destino</option><option value="live" ${liveSun ? 'selected' : ''}>Hora real del Sol</option></select>
-      <p class="note">Con «hora real» se ve la noche y las luces de las ciudades como ahora mismo.</p>
+      <p class="note">Con «hora real» se ve la noche y las luces de las ciudades como ahora mismo.</p>`}
       <div id="inst"></div>
       <h4>Leyenda</h4>
       <p class="note"><span style="color:#ffb347">●</span> País visitado · <span style="color:#7fc4ff">●</span> por visitar. La línea dorada une los viajes por orden de fecha.</p>
@@ -531,7 +540,9 @@ function boot(DATA) {
   const togState = {};
   body.addEventListener('change', (e) => {
     const k = e.target.dataset && e.target.dataset.k;
-    if (k && toggles[k]) { togState[k] = e.target.checked; toggles[k](e.target.checked); }
+    if (e.target.id === 'style') { try { localStorage.setItem('diarioEstilo', e.target.value); } catch (x) { /* nada */ } location.reload(); return; }
+    if (k && V && k in V.opt) { togState[k] = e.target.checked; V.setOpt(k, e.target.checked); }
+    else if (k && toggles[k]) { togState[k] = e.target.checked; toggles[k](e.target.checked); }
     if (e.target.id === 'light') { liveSun = e.target.value === 'live'; retime(); }
   });
   function render() {
@@ -558,7 +569,7 @@ function boot(DATA) {
     flight = { t0: performance.now(), dur: dur * 1000, from: camera.position.clone(), get: getTarget };
     controls.autoRotate = false;
   }
-  function hideSel() { selPt.visible = false; focusLon = null; highlightLeg(-1); retime(); labelEls.forEach((l) => l.classList.remove('sel')); }
+  function hideSel() { if (V) V.select(-1, -1); selPt.visible = false; focusLon = null; highlightLeg(-1); retime(); labelEls.forEach((l) => l.classList.remove('sel')); }
   function select(i, doFly) {
     sel = i; const t = ALL[i]; $('hint').style.display = 'none';
     focusLon = t.lon; retime();
@@ -568,7 +579,9 @@ function boot(DATA) {
     render();
     const vi = visited.indexOf(t), prevT = vi > 0 ? visited[vi - 1] : null;
     highlightLeg(prevT ? vi - 1 : -1);
-    if (doFly) {
+    if (V) V.select(i, prevT ? vi - 1 : -1);
+    if (doFly && V) V.flyToTrip(t, prevT);
+    else if (doFly) {
       const dist = isMobile() ? 2.8 : 2.4;
       if (prevT && hav(prevT, t) < 2500) {
         // tramo corto: la cámara se acerca hasta encuadrar los dos puntos
@@ -584,7 +597,7 @@ function boot(DATA) {
   function goHome() {
     stopTour(); sel = -1; hideSel(); tab = 'trips'; render();
     if (isMobile()) setPanel(true);
-    fly(() => spin.localToWorld(ll(25 * DEG, 10 * DEG, 1)).normalize().multiplyScalar(isMobile() ? 5.2 : 4.4), 2.4);
+    if (V) V.home(); else fly(() => spin.localToWorld(ll(25 * DEG, 10 * DEG, 1)).normalize().multiplyScalar(isMobile() ? 5.2 : 4.4), 2.4);
   }
   $('legend').querySelector('button').onclick = goHome;
 
@@ -628,6 +641,7 @@ function boot(DATA) {
   function frame(now) {
     requestAnimationFrame(frame);
     const dt = Math.min((now - last) / 1000, 0.1); last = now;
+    if (VEC) { if (V) V.frame(now); return; }     // modo vectorial: nada de WebGL
 
     // tiempo: transición suave (sincronizada con el vuelo) hacia la hora objetivo por el camino corto
     if (tm) {
@@ -701,10 +715,21 @@ function boot(DATA) {
 
   addEventListener('resize', () => {
     camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+    if (V) V.resize();
     renderer.setSize(innerWidth, innerHeight, false);
     composer.setSize(innerWidth, innerHeight);
   });
 
+  if (VEC) {
+    canvas.style.display = 'none'; $('labels').style.display = 'none';
+    V = VM.createVector({
+      anchor: canvas, trips: ALL, isMobile: () => isMobile(), panelOpen: () => panelOpen,
+      onPick: (i) => { stopTour(); select(i, true); },
+      onUser: () => { if (V.opt.spin) { V.setOpt('spin', false); const c = body.querySelector('[data-k="spin"]'); if (c) c.checked = false; togState.spin = false; } if (touring) stopTour(); }
+    });
+    ST.loadBorders().then((d) => V.setBorders(d)).catch((e) => console.warn('fronteras', e))
+      .finally(() => { $('loadBar').style.width = '100%'; setTimeout(() => $('load').classList.add('gone'), 250); });
+  }
   ST.onAuth(async (u) => { adminUser = u; isAdm = await ST.isAdmin(u); if (!document.getElementById('edSave')) render(); });
   render();
   applyTime();
@@ -716,6 +741,7 @@ function boot(DATA) {
   try { const ot = sessionStorage.getItem('openTrip'); if (ot) { sessionStorage.removeItem('openTrip'); if (idxOf[ot] !== undefined) select(idxOf[ot], true); } } catch (e) { /* nada */ }
 
   window.travelApp = {
+    get V() { return V; },
     select: (i) => { select(i, false); },
     setCam: (x, y, z) => { camera.position.set(x, y, z); controls.autoRotate = false; flight = null; },
     setLive: (b) => { liveSun = b; retime(); },

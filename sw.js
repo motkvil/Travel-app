@@ -1,6 +1,6 @@
 // Service worker: permite instalar la app y abrirla sin conexión (la parte visual).
 // Los datos de Firebase y los mapas de calles siempre van por red.
-const CACHE = 'diario-v8';
+const CACHE = 'diario-v9';
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
