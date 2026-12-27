@@ -8,7 +8,7 @@
 export const BLOG = {
   title: 'Diario de viaje',
   subtitle: 'Cuaderno de una viajera',
-  author: 'Tu amiga',
+  author: 'Dayanara',
   instagram: '@tu_usuario',
   demo: true
 };

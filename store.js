@@ -64,12 +64,14 @@ export async function loadData() {
 export async function onAuth(cb) {
   try { const { auth, A } = await fbInit(); A.onAuthStateChanged(auth, cb); } catch (e) { cb(null); }
 }
-// Acepta correo o teléfono. El teléfono (con prefijo, solo dígitos) se convierte en un correo interno.
+export const OWNER_EMAIL = 'motokoviloria@gmail.com';
+// Acepta correo o teléfono. El teléfono se convierte en un correo interno (sin SMS, gratis).
 export const loginId = (v) => {
   const t = String(v || '').trim();
   if (t.includes('@')) return t.toLowerCase();
-  const d = t.replace(/\D/g, '');
-  return d ? `${d}@telefono.viaje` : '';
+  let d = t.replace(/\D/g, '');
+  if (d.length === 9) d = '34' + d;            // móvil español sin prefijo
+  return d.length >= 8 ? `${d}@telefono.viaje` : '';
 };
 export async function login(idOrEmail, pw) {
   const { auth, A } = await fbInit();
@@ -77,11 +79,26 @@ export async function login(idOrEmail, pw) {
   if (!email) throw new Error('invalid-email');
   return A.signInWithEmailAndPassword(auth, email, pw);
 }
+export async function register(idOrEmail, pw) {
+  const { auth, A } = await fbInit();
+  const email = loginId(idOrEmail);
+  if (!email) throw new Error('invalid-email');
+  return A.createUserWithEmailAndPassword(auth, email, pw);
+}
+// ¿Puede escribir? El dueño siempre; el resto, si hay un documento admins/<su uid> (lo crea Vili en la consola).
+export async function isAdmin(user) {
+  if (!user) return false;
+  if (user.email === OWNER_EMAIL) return true;
+  try { const { db, F } = await fbInit(); return (await F.getDoc(F.doc(db, 'admins', user.uid))).exists(); } catch { return false; }
+}
 export async function logout() { const { auth, A } = await fbInit(); return A.signOut(auth); }
 export const friendlyErr = (e) => {
   const c = (e && (e.code || e.message)) || '';
   if (/permission/i.test(c)) return 'Sin permiso: entra con la cuenta de administración.';
-  if (/invalid-credential|wrong-password|user-not-found|invalid-email/.test(c)) return 'Correo o contraseña incorrectos.';
+  if (/email-already-in-use/.test(c)) return 'Ese teléfono ya tiene cuenta. Pulsa «Ya tengo cuenta».';
+  if (/weak-password/.test(c)) return 'La contraseña necesita al menos 6 caracteres.';
+  if (/invalid-email/.test(c)) return 'Escribe un teléfono válido (con 9 cifras o con prefijo).';
+  if (/invalid-credential|wrong-password|user-not-found/.test(c)) return 'Teléfono o contraseña incorrectos. Si no tienes cuenta, pulsa «Crear mi cuenta».';
   if (/too-many/.test(c)) return 'Demasiados intentos. Espera un rato.';
   if (/network/.test(c)) return 'Sin conexión.';
   return 'Error: ' + c;

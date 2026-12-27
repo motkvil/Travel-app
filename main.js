@@ -8,8 +8,8 @@ import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 import { astro, eclDir, DEG, EPS } from './astro.js';
 import { BUDGET_LABELS, BUDGET_COLORS } from './trips.js';
-import * as ST from './store.js?v=4';
-import * as AD from './admin.js?v=4';
+import * as ST from './store.js?v=5';
+import * as AD from './admin.js?v=5';
 import * as SH from './shaders.js';
 
 const $ = (id) => document.getElementById(id);
@@ -376,7 +376,7 @@ function boot(DATA) {
       ${t.status === 'wish' ? '<span class="wishmark">Por visitar</span>' : ''}</div>`;
   };
 
-  let adminUser = null;
+  let adminUser = null, isAdm = false;
   const reloadTo = (id) => { try { if (id) sessionStorage.setItem('openTrip', id); } catch (e) { /* nada */ } location.reload(); };
   const lightbox = (src) => {
     const d = document.createElement('div'); d.className = 'lb2'; d.innerHTML = `<img src="${src}" alt="">`;
@@ -395,7 +395,7 @@ function boot(DATA) {
     body.innerHTML = `<div class="chips">${chips.map(([k, l]) => `<button class="chip ${filter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}</div>
       <div class="chips">${years.map((y) => `<button class="chip ${yearFilter === y ? 'on' : ''}" data-y="${y}">${y}</button>`).join('')}</div>
       <button class="btn main" id="tour" style="width:100%;margin-bottom:12px">${touring ? '■ Parar el recorrido' : '▶ Recorrer la ruta en orden'}</button>
-      ${adminUser ? '<button class="btn main" id="newTrip" style="width:100%;margin-bottom:12px">＋ Añadir viaje</button>' : ''}
+      ${isAdm ? '<button class="btn main" id="newTrip" style="width:100%;margin-bottom:12px">＋ Añadir viaje</button>' : ''}
       ${list.map(cardHTML).join('') || '<p class="note">Nada con ese filtro.</p>'}
       ${adminUser ? '' : '<p class="note" style="text-align:center;margin-top:14px"><a href="#" id="goAdmin" style="color:var(--dim)">🔒 Acceso de la autora</a></p>'}`;
   }
@@ -425,7 +425,7 @@ function boot(DATA) {
     }
     const pool = v ? visited : wishes, pi = pool.indexOf(t);
     h += `<div id="gal" class="gal"></div>`;
-    if (adminUser && t._db) h += `<div class="nav"><button class="btn" id="edTrip">✎ Editar</button><button class="btn" id="delTrip">🗑 Borrar</button></div>`;
+    if (isAdm && t._db) h += `<div class="nav"><button class="btn" id="edTrip">✎ Editar</button><button class="btn" id="delTrip">🗑 Borrar</button></div>`;
     h += `<div class="nav"><button class="btn" id="prev" ${pi <= 0 ? 'disabled style="opacity:.4"' : ''}>← Anterior</button><button class="btn" id="next" ${pi >= pool.length - 1 ? 'disabled style="opacity:.4"' : ''}>Siguiente →</button></div>`;
     body.innerHTML = h;
     body.scrollTop = 0;
@@ -490,9 +490,17 @@ function boot(DATA) {
       <div id="adm"></div>`;
     const adm = $('adm');
     if (adminUser) {
-      adm.innerHTML = `<p class="note">Sesión iniciada: <b>${E(adminUser.email)}</b></p><div id="siteForm"></div><button class="btn" id="logout" style="width:100%;margin-top:12px">Cerrar sesión</button>`;
-      AD.renderSiteForm($('siteForm'), BLOG, { onSaved: () => reloadTo('') });
-    } else AD.renderLoginBox(adm, { onDone: () => {} });
+      const who = E(adminUser.email.endsWith('@telefono.viaje') ? '+' + adminUser.email.split('@')[0] : adminUser.email);
+      if (isAdm) {
+        adm.innerHTML = `<p class="note">Sesión iniciada: <b>${who}</b></p><div id="siteForm"></div><button class="btn" id="logout" style="width:100%;margin-top:12px">Cerrar sesión</button>`;
+        AD.renderSiteForm($('siteForm'), BLOG, { onSaved: () => reloadTo('') });
+      } else {
+        adm.innerHTML = `<h4>Cuenta creada</h4><p class="note">Sesión iniciada: <b>${who}</b>. Falta que Vili active tu acceso para editar. Envíale este código:</p>
+          <div class="code" id="uidBox">${E(adminUser.uid)}</div><button class="btn" id="copyUid" style="width:100%;margin-top:8px">Copiar código</button>
+          <button class="btn" id="logout" style="width:100%;margin-top:8px">Cerrar sesión</button>`;
+        $('copyUid').onclick = () => { try { navigator.clipboard.writeText(adminUser.uid); $('copyUid').textContent = 'Copiado ✓'; } catch (e) { /* nada */ } };
+      }
+    } else AD.renderLoginBox(adm, { author: BLOG.author, onDone: () => {} });
   }
   const toggles = { countries: (v) => bordersMesh.visible = v, route: (v) => routeGroup.visible = v, labels: (v) => labelsOn = v, clouds: (v) => { clouds.visible = v; earthMat.uniforms.uShadow.value = v ? 1 : 0; }, atmo: (v) => atmo.visible = v, stars: (v) => { sky.visible = v; starGroup.visible = v; }, grid: (v) => grid.visible = v, spin: (v) => controls.autoRotate = v };
   let labelsOn = true;
@@ -663,7 +671,7 @@ function boot(DATA) {
     composer.setSize(innerWidth, innerHeight);
   });
 
-  ST.onAuth((u) => { adminUser = u; if (!document.getElementById('edSave')) render(); });
+  ST.onAuth(async (u) => { adminUser = u; isAdm = await ST.isAdmin(u); if (!document.getElementById('edSave')) render(); });
   render();
   applyTime();
   camera.position.copy(new THREE.Vector3(...eclDir(A.L + 0.75, 0.22)).multiplyScalar(4.2));
@@ -678,6 +686,6 @@ function boot(DATA) {
     setCam: (x, y, z) => { camera.position.set(x, y, z); controls.autoRotate = false; flight = null; },
     setLive: (b) => { liveSun = b; retime(); },
     setProg: (p) => { routeProg = p; },
-    setAdmin: (e) => { adminUser = e ? { email: e } : null; render(); }, newTrip: () => AD.openEditor(edCtx(), null), setPanel, camera, spin, THREE, ALL, get vis() { return visited; }
+    setAdmin: (e) => { adminUser = e ? { email: e, uid: 'UID-DE-PRUEBA-123' } : null; isAdm = e === 'x@y.z'; render(); }, newTrip: () => AD.openEditor(edCtx(), null), setPanel, camera, spin, THREE, ALL, get vis() { return visited; }
   };
 }

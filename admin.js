@@ -1,21 +1,38 @@
 // Editor de viajes (solo funciona con sesión iniciada; las reglas de Firestore lo exigen igualmente).
-import * as S from './store.js?v=4';
+import * as S from './store.js?v=5';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const lines = (t) => String(t || '').split('\n').map((x) => x.trim()).filter(Boolean);
 
-export function renderLoginBox(box, { onDone }) {
-  box.innerHTML = `<h4>Acceso de la autora</h4>
-    <div class="f"><label>Teléfono o correo</label><input id="lgE" type="text" autocomplete="username" placeholder="Con prefijo, ej. 34600123456"></div>
-    <div class="f"><label>Contraseña</label><input id="lgP" type="password" autocomplete="current-password"></div>
-    <button class="btn main" id="lgGo" style="width:100%">Entrar</button><p class="err" id="lgErr"></p>`;
-  const go = async () => {
-    const b = box.querySelector('#lgGo'); b.disabled = true; b.textContent = 'Entrando…';
-    try { await S.login(box.querySelector('#lgE').value, box.querySelector('#lgP').value); onDone(); }
-    catch (e) { box.querySelector('#lgErr').textContent = S.friendlyErr(e); b.disabled = false; b.textContent = 'Entrar'; }
+export function renderLoginBox(box, { onDone, author = '' }) {
+  let mode = 'login';
+  try { mode = localStorage.getItem('diarioHasAccount') ? 'login' : 'register'; } catch { /* nada */ }
+  const draw = () => {
+    const reg = mode === 'register';
+    box.innerHTML = `<h4>${author ? `¿Eres ${esc(author)}?` : 'Acceso de la autora'}</h4>
+      <p class="note" style="margin:0 0 10px">${reg ? 'Crea tu cuenta para poder añadir tus viajes.' : 'Inicia sesión para añadir tus viajes.'}</p>
+      <div class="f"><label>Teléfono</label><input id="lgE" type="text" autocomplete="username" inputmode="tel" placeholder="Tu número de móvil"></div>
+      <div class="f"><label>Contraseña</label><input id="lgP" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" placeholder="${reg ? 'Mínimo 6 caracteres' : ''}"></div>
+      ${reg ? '<div class="f"><label>Repite la contraseña</label><input id="lgP2" type="password" autocomplete="new-password"></div>' : ''}
+      <button class="btn main" id="lgGo" style="width:100%">${reg ? 'Crear mi cuenta' : 'Entrar'}</button>
+      <p class="err" id="lgErr"></p>
+      <p class="note" style="text-align:center"><a href="#" id="lgSw" style="color:var(--warm)">${reg ? 'Ya tengo cuenta · Iniciar sesión' : 'No tengo cuenta · Crear mi cuenta'}</a></p>`;
+    const go = async () => {
+      const err = box.querySelector('#lgErr'), b = box.querySelector('#lgGo'), id = box.querySelector('#lgE').value, pw = box.querySelector('#lgP').value;
+      err.textContent = '';
+      if (reg && pw !== box.querySelector('#lgP2').value) { err.textContent = 'Las contraseñas no coinciden.'; return; }
+      b.disabled = true; b.textContent = reg ? 'Creando…' : 'Entrando…';
+      try {
+        await (reg ? S.register(id, pw) : S.login(id, pw));
+        try { localStorage.setItem('diarioHasAccount', '1'); } catch { /* nada */ }
+        onDone();
+      } catch (e) { err.textContent = S.friendlyErr(e); b.disabled = false; b.textContent = reg ? 'Crear mi cuenta' : 'Entrar'; }
+    };
+    box.querySelector('#lgGo').onclick = go;
+    box.querySelector(reg ? '#lgP2' : '#lgP').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+    box.querySelector('#lgSw').onclick = (e) => { e.preventDefault(); mode = reg ? 'login' : 'register'; draw(); };
   };
-  box.querySelector('#lgGo').onclick = go;
-  box.querySelector('#lgP').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  draw();
 }
 
 export function renderSiteForm(box, blog, { onSaved }) {
