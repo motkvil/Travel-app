@@ -1,5 +1,5 @@
 // Editor de viajes (solo funciona con sesión iniciada; las reglas de Firestore lo exigen igualmente).
-import * as S from './store.js?v=5';
+import * as S from './store.js?v=6';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const lines = (t) => String(t || '').split('\n').map((x) => x.trim()).filter(Boolean);
@@ -11,7 +11,7 @@ export function renderLoginBox(box, { onDone, author = '' }) {
     const reg = mode === 'register';
     box.innerHTML = `<h4>${author ? `¿Eres ${esc(author)}?` : 'Acceso de la autora'}</h4>
       <p class="note" style="margin:0 0 10px">${reg ? 'Crea tu cuenta para poder añadir tus viajes.' : 'Inicia sesión para añadir tus viajes.'}</p>
-      <div class="f"><label>Teléfono</label><input id="lgE" type="text" autocomplete="username" inputmode="tel" placeholder="Tu número de móvil"></div>
+      <div class="f"><label>${reg ? 'Teléfono' : 'Teléfono o correo'}</label><input id="lgE" type="text" autocomplete="username" ${reg ? 'inputmode="tel"' : ''} placeholder="${reg ? 'Tu número de móvil' : 'Móvil o correo'}"></div>
       <div class="f"><label>Contraseña</label><input id="lgP" type="password" autocomplete="${reg ? 'new-password' : 'current-password'}" placeholder="${reg ? 'Mínimo 6 caracteres' : ''}"></div>
       ${reg ? '<div class="f"><label>Repite la contraseña</label><input id="lgP2" type="password" autocomplete="new-password"></div>' : ''}
       <button class="btn main" id="lgGo" style="width:100%">${reg ? 'Crear mi cuenta' : 'Entrar'}</button>
