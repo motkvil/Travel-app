@@ -8,8 +8,9 @@ import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 import { astro, eclDir, DEG, EPS } from './astro.js';
 import { BUDGET_LABELS, BUDGET_COLORS } from './trips.js';
-import * as ST from './store.js?v=6';
-import * as AD from './admin.js?v=6';
+import * as ST from './store.js?v=8';
+import * as AD from './admin.js?v=8';
+import * as MP from './map.js?v=8';
 import * as SH from './shaders.js';
 
 const $ = (id) => document.getElementById(id);
@@ -269,9 +270,12 @@ function boot(DATA) {
 
   /* ---------- ruta entre viajes (arcos de círculo máximo, con tubo fino) ---------- */
   const routeGroup = new THREE.Group(); spin.add(routeGroup);
-  const tubes = [], allPts = [];
+  const TUBE_R0 = 0.0042;
+  const tubes = [], allPts = [], legMats = [];
+  const routeR = { value: 0.0042 };   // grosor del tubo; se ajusta con el zoom en cada fotograma
+  const COL_BASE = new THREE.Color(1.0, 0.70, 0.32), COL_HI = new THREE.Color(1.0, 0.86, 0.55);
+  const highlightLeg = (k) => legMats.forEach((mt, j) => { mt.uniforms.uColor.value.copy(j === k ? COL_HI : COL_BASE); mt.uniforms.uOp.value = k < 0 ? 0.9 : (j === k ? 1 : 0.45); });
   (() => {
-    const mat = new THREE.MeshBasicMaterial({ color: 0xffb860, transparent: true, opacity: 0.92, depthWrite: false, blending: THREE.AdditiveBlending });
     for (let i = 1; i < visited.length; i++) {
       const a = pinPos[idxOf[visited[i - 1].id]].clone().normalize(), b = pinPos[idxOf[visited[i].id]].clone().normalize();
       const ang = a.angleTo(b), N = Math.max(16, Math.round(ang * 40));
@@ -279,11 +283,18 @@ function boot(DATA) {
       for (let k = 0; k <= N; k++) {
         const u = k / N;
         const v = new THREE.Vector3().copy(a).lerp(b, u).normalize();
-        pts.push(v.multiplyScalar(1.006 + 0.16 * (ang / Math.PI) * Math.sin(Math.PI * u)));
+        pts.push(v.multiplyScalar(1.006 + Math.max(0.012, 0.16 * ang / Math.PI) * Math.sin(Math.PI * u)));
       }
       allPts.push(...pts);
-      const g = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), N * 2, 0.0042, 6, false);
+      const g = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), N * 2, TUBE_R0, 6, false);
       g.setDrawRange(0, 0);
+      const mat = new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+        uniforms: { uR: routeR, uColor: { value: COL_BASE.clone() }, uOp: { value: 0.9 } },
+        vertexShader: `uniform float uR; void main(){ vec3 c = position - normal * ${TUBE_R0.toFixed(5)}; vec3 p = c + normal * uR; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }`,
+        fragmentShader: 'uniform vec3 uColor; uniform float uOp; void main(){ gl_FragColor = vec4(uColor * uOp, 1.0); }'
+      });
+      legMats.push(mat);
       const m = new THREE.Mesh(g, mat); m.renderOrder = 4; m.frustumCulled = false;
       routeGroup.add(m); tubes.push(m);
     }
@@ -377,6 +388,10 @@ function boot(DATA) {
   };
 
   let adminUser = null, isAdm = false;
+  let installEv = null;
+  addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEv = e; if (tab === 'set' && sel < 0) render(); });
+  addEventListener('appinstalled', () => { installEv = null; if (tab === 'set' && sel < 0) render(); });
+  const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const reloadTo = (id) => { try { if (id) sessionStorage.setItem('openTrip', id); } catch (e) { /* nada */ } location.reload(); };
   const lightbox = (src) => {
     const d = document.createElement('div'); d.className = 'lb2'; d.innerHTML = `<img src="${src}" alt="">`;
@@ -425,6 +440,7 @@ function boot(DATA) {
     }
     const pool = v ? visited : wishes, pi = pool.indexOf(t);
     h += `<div id="gal" class="gal"></div>`;
+    if (v) h += `<button class="btn" id="seeMap" style="width:100%;margin-top:12px">🗺 Ver en mapa de calles</button>`;
     if (isAdm && t._db) h += `<div class="nav"><button class="btn" id="edTrip">✎ Editar</button><button class="btn" id="delTrip">🗑 Borrar</button></div>`;
     h += `<div class="nav"><button class="btn" id="prev" ${pi <= 0 ? 'disabled style="opacity:.4"' : ''}>← Anterior</button><button class="btn" id="next" ${pi >= pool.length - 1 ? 'disabled style="opacity:.4"' : ''}>Siguiente →</button></div>`;
     body.innerHTML = h;
@@ -434,6 +450,7 @@ function boot(DATA) {
       const hero = body.querySelector('.hero'); if (hero) { hero.style.backgroundImage = `url('${ph[0].data}')`; hero.firstChild.textContent = ''; }
       const g = $('gal'); if (g) { g.innerHTML = ph.map((p) => `<img src="${p.data}" alt="" loading="lazy">`).join(''); g.onclick = (e) => { if (e.target.tagName === 'IMG') lightbox(e.target.src); }; }
     }).catch(() => {});
+    const sm = $('seeMap'); if (sm) sm.onclick = () => MP.openMap({ visited, trip: t, onOpen: (tr) => select(idxOf[tr.id], true) });
     const ed = $('edTrip'); if (ed) ed.onclick = () => AD.openEditor(edCtx(), t);
     const dl = $('delTrip'); if (dl) dl.onclick = async () => {
       if (!dl.dataset.armed) { dl.dataset.armed = '1'; dl.textContent = '¿Seguro? Pulsa otra vez'; setTimeout(() => { if (dl.isConnected) { delete dl.dataset.armed; dl.textContent = '🗑 Borrar'; } }, 4000); return; }
@@ -483,11 +500,18 @@ function boot(DATA) {
       <h4>Luz</h4>
       <select id="light"><option value="day" ${liveSun ? '' : 'selected'}>Siempre de día en el destino</option><option value="live" ${liveSun ? 'selected' : ''}>Hora real del Sol</option></select>
       <p class="note">Con «hora real» se ve la noche y las luces de las ciudades como ahora mismo.</p>
+      <div id="inst"></div>
       <h4>Leyenda</h4>
       <p class="note"><span style="color:#ffb347">●</span> País visitado · <span style="color:#7fc4ff">●</span> por visitar. La línea dorada une los viajes por orden de fecha.</p>
       <h4>Autora</h4>
       <p class="note">${E(BLOG.author)}${BLOG.instagram ? ' · ' + E(BLOG.instagram) : ''}</p>
       <div id="adm"></div>`;
+    const inst = $('inst');
+    if (!isStandalone()) {
+      if (installEv) { inst.innerHTML = '<h4>Instalar</h4><button class="btn main" id="doInst" style="width:100%">📲 Instalar la app</button>'; $('doInst').onclick = async () => { installEv.prompt(); await installEv.userChoice; installEv = null; render(); }; }
+      else if (/iphone|ipad/i.test(navigator.userAgent)) inst.innerHTML = '<h4>Instalar</h4><p class="note">En iPhone: toca el botón Compartir y elige «Añadir a pantalla de inicio».</p>';
+      else inst.innerHTML = '<h4>Instalar</h4><p class="note">Desde el menú del navegador (⋮), elige «Instalar app» o «Añadir a pantalla de inicio».</p>';
+    }
     const adm = $('adm');
     if (adminUser) {
       const who = E(adminUser.email.endsWith('@telefono.viaje') ? '+' + adminUser.email.split('@')[0] : adminUser.email);
@@ -534,7 +558,7 @@ function boot(DATA) {
     flight = { t0: performance.now(), dur: dur * 1000, from: camera.position.clone(), get: getTarget };
     controls.autoRotate = false;
   }
-  function hideSel() { selPt.visible = false; focusLon = null; retime(); labelEls.forEach((l) => l.classList.remove('sel')); }
+  function hideSel() { selPt.visible = false; focusLon = null; highlightLeg(-1); retime(); labelEls.forEach((l) => l.classList.remove('sel')); }
   function select(i, doFly) {
     sel = i; const t = ALL[i]; $('hint').style.display = 'none';
     focusLon = t.lon; retime();
@@ -542,9 +566,18 @@ function boot(DATA) {
     labelEls.forEach((l, k) => l.classList.toggle('sel', k === i));
     if (!panelOpen) setPanel(true);
     render();
+    const vi = visited.indexOf(t), prevT = vi > 0 ? visited[vi - 1] : null;
+    highlightLeg(prevT ? vi - 1 : -1);
     if (doFly) {
       const dist = isMobile() ? 2.8 : 2.4;
-      fly(() => spin.localToWorld(pinPos[i].clone()).normalize().multiplyScalar(dist));
+      if (prevT && hav(prevT, t) < 2500) {
+        // tramo corto: la cámara se acerca hasta encuadrar los dos puntos
+        const a = pinPos[idxOf[prevT.id]].clone().normalize(), b = pinPos[i].clone().normalize();
+        const half = a.angleTo(b) / 2;
+        const D = Math.min(dist, Math.max(1.12, (Math.cos(half) + Math.sin(half) / Math.tan(11 * DEG)) * (isMobile() ? 1.2 : 1)));
+        const mid = a.clone().add(b).normalize();
+        fly(() => spin.localToWorld(mid.clone()).normalize().multiplyScalar(D), 2.6);
+      } else fly(() => spin.localToWorld(pinPos[i].clone()).normalize().multiplyScalar(dist));
     }
   }
 
@@ -628,6 +661,7 @@ function boot(DATA) {
     }
     const dist = camera.position.length();
     controls.rotateSpeed = THREE.MathUtils.clamp((dist - 1) * 0.45, 0.06, 1);
+    routeR.value = THREE.MathUtils.clamp(0.0042 * (dist - 1.0), 0.0008, 0.0046);
     camera.near = THREE.MathUtils.clamp((dist - 1.0) * 0.12, 0.004, 6);
 
     // desplaza la escena para que el destino no quede tapado por el panel
