@@ -8,9 +8,9 @@ import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 import { Lensflare, LensflareElement } from 'three/addons/objects/Lensflare.js';
 import { astro, eclDir, DEG, EPS } from './astro.js';
 import { BUDGET_LABELS, BUDGET_COLORS } from './trips.js';
-import * as ST from './store.js?v=10';
-import * as AD from './admin.js?v=10';
-import * as MP from './map.js?v=10';
+import * as ST from './store.js?v=11';
+import * as AD from './admin.js?v=11';
+import * as MP from './map.js?v=11';
 import * as SH from './shaders.js';
 
 const $ = (id) => document.getElementById(id);
@@ -22,7 +22,7 @@ async function boot(DATA) {
   const TRIPS = DATA.trips, BLOG = DATA.blog;
   // estilo del globo: 'vector' (plano y ligero, sin WebGL) o '3d' (realista). ?estilo=vector lo fija desde la URL.
   const VEC = (() => { try { const q = new URLSearchParams(location.search).get('estilo'); if (q) { localStorage.setItem('diarioEstilo', q === 'vector' ? 'vector' : '3d'); history.replaceState(null, '', location.pathname + location.hash); } return localStorage.getItem('diarioEstilo') === 'vector'; } catch (e) { return false; } })();
-  const VM = VEC ? await import('./vector.js?v=10') : null;
+  const VM = VEC ? await import('./vector.js?v=11') : null;
   let V = null;
   /* ---------- renderer, escena, cámara ---------- */
   const canvas = $('gl');

@@ -53,11 +53,26 @@ export function createVector(o) {
   resize();
 
   // versión simplificada de cada anillo (para vistas lejanas, donde los detalles finos no se ven)
+  const area = (r) => { let a = 0; for (let i = 0; i < r.length - 1; i++) a += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]; return a / 2; };
   const dec = (r, tol) => {
     const o = [r[0]]; let l = r[0];
     for (let i = 1; i < r.length - 1; i++) { const p = r[i]; if (Math.abs(p[0] - l[0]) + Math.abs(p[1] - l[1]) >= tol) { o.push(p); l = p; } }
     o.push(r[r.length - 1]);
-    return o.length >= 4 ? o : r;
+    if (o.length < 4) return r;
+    // d3 decide qué es «dentro» por el sentido del anillo: si al simplificar cambia o se deforma, se usa el original
+    const a0 = area(r), a1 = area(o);
+    return a0 * a1 > 0 && a1 / a0 > 0.7 && a1 / a0 < 1.3 ? o : r;
+  };
+
+  const selfX = (r) => {
+    const n = r.length - 1;
+    const ccw = (a, b, c) => (c[1] - a[1]) * (b[0] - a[0]) > (b[1] - a[1]) * (c[0] - a[0]);
+    for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const a = r[i], b = r[i + 1], c = r[j], d = r[j + 1];
+      if (ccw(a, c, d) !== ccw(b, c, d) && ccw(a, b, c) !== ccw(a, b, d)) return true;
+    }
+    return false;
   };
 
   function setBorders(data) {
@@ -67,6 +82,8 @@ export function createVector(o) {
       const ps = [];
       for (const poly of polys) {
         const rings = poly.map((r) => { const c = []; for (let i = 0; i < r.length; i += 2) c.push([r[i], r[i + 1]]); return c; });
+        // islotes degenerados o con el contorno cruzado sobre sí mismo: d3 los interpreta como «toda la esfera»
+        if (Math.abs(area(rings[0])) < 1e-3 || rings.some((r) => r.length <= 80 && selfX(r))) continue;
         let a = 1e9, b = -1e9, c2 = 1e9, d = -1e9;
         for (const p of rings[0]) { if (p[0] < a) a = p[0]; if (p[0] > b) b = p[0]; if (p[1] < c2) c2 = p[1]; if (p[1] > d) d = p[1]; }
         const cl = (a <= 0 && b >= 0) || (c2 <= 0 && d >= 0) ? 1 : Math.cos(Math.min(Math.abs(c2), Math.abs(d)) * D2R);
@@ -108,11 +125,25 @@ export function createVector(o) {
     if (opt.countries) {
       const minS = 1.4 / (R * D2R);                   // polígonos más pequeños que ~1.4 px se omiten
       const low = R * 0.25 * D2R < 2, cen = [lastView[0], lastView[1]];
+      // Polígonos pequeños: se trazan a mano (d3 puede confundir su interior con «toda la esfera»); los grandes los recorta d3
+      const s0 = Math.sin(cen[1] * D2R), c0 = Math.cos(cen[1] * D2R), l0 = cen[0] * D2R;
+      const small = (rings) => {
+        for (const r of rings) {
+          let pen = false;
+          for (const pt of r) {
+            const ph = pt[1] * D2R;
+            if (s0 * Math.sin(ph) + c0 * Math.cos(ph) * Math.cos(pt[0] * D2R - l0) < 0) { pen = false; continue; }
+            const q = proj(pt);
+            if (pen) ctx.lineTo(q[0], q[1]); else { ctx.moveTo(q[0], q[1]); pen = true; }
+          }
+          if (pen) ctx.closePath();
+        }
+      };
       ctx.lineJoin = 'round';
       for (const c of countries) {
         const v = visIso.has(c.a3), w = wishIso.has(c.a3);
         ctx.beginPath(); let any = false;
-        for (const p of c.ps) { if (p.s < minS || geoDistance(cen, p.c) - p.rad > 1.6) continue; path(low ? p.fl : p.f); any = true; }
+        for (const p of c.ps) { if (p.s < minS || geoDistance(cen, p.c) - p.rad > 1.6) continue; if (p.rad < 0.1) small(low ? p.fl.coordinates : p.f.coordinates); else path(low ? p.fl : p.f); any = true; }
         if (!any) continue;
         ctx.fillStyle = v ? '#c98a3a' : w ? '#2f5f9e' : '#1c2c54'; ctx.fill();
         ctx.strokeStyle = v ? 'rgba(255,205,120,.75)' : w ? 'rgba(150,210,255,.55)' : 'rgba(8,14,32,.85)';
